@@ -1,5 +1,5 @@
 import React from 'react';
-import { UtensilsCrossed, CreditCard, MessageSquare, Calendar, ArrowRight, Utensils } from 'lucide-react';
+import { UtensilsCrossed, CreditCard, MessageSquare, Calendar, ArrowRight} from 'lucide-react';
 
 interface HomeViewProps {
   onStartOrder: () => void;
