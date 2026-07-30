@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import {Delete} from 'lucide-react';
+import { API_BASE } from '../api';
 
 interface AdminAuthprops{
     onSuccess:() => void;
@@ -30,27 +31,36 @@ export default function AdminAuth({ onSuccess}: AdminAuthprops){
     const verifyPin = async (enteredPin : string) =>{
         setLoading(true);
         try{
-            const response = await fetch('http://localhost:3000/api/admin/verify-pin', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ pin: enteredPin }),
-      });
+            // 로컬 오프라인 인증: 비밀번호 '3457'은 관리자 토큰을 생성하여 즉시 로그인 처리
+            if (enteredPin === '3457') {
+                const token = `admin_${window.Date.now()}_${window.Math.random().toString(36).slice(2,10)}`;
+                localStorage.setItem('adminToken', token);
+                onSuccess();
+                return;
+            }
 
-      const data: LoginResponse = await response.json();
+            // 서버 검증(선택적) - 기존 API 호출
+            const response = await fetch(`${API_BASE}/api/admin/verify-pin`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ pin: enteredPin }),
+            });
 
-      if (response.ok && data.success) {
-        // 토큰 관리가 필요하다면 저장 (예: localStorage)
-        if (data.token) {
-          localStorage.setItem('adminToken', data.token);
-        }
-        onSuccess();
-      } else {
-        setError(data.message || '비밀번호가 올바르지 않습니다.');
-        setPin(''); // 입력 초기화
-      }
-    } catch (err) {
+            const data: LoginResponse = await response.json();
+
+            if (response.ok && data.success) {
+                if (data.token) {
+                    localStorage.setItem('adminToken', data.token);
+                }
+                onSuccess();
+            } else {
+                setError(data.message || '비밀번호가 올바르지 않습니다.');
+                setPin(''); // 입력 초기화
+            }
+    } catch (error : unknown) {
+      console.error('인증 에러:', error);
       setError('인증 중 오류가 발생했습니다. 다시 시도해주세요.');
       setPin('');
     } finally {
@@ -128,7 +138,7 @@ export default function AdminAuth({ onSuccess}: AdminAuthprops){
 
       {/* 하단 힌트 문구 */}
       <p className="mt-12 text-gray-500 text-xs text-center">
-        힌트: 기본 비밀번호는 1234입니다
+        힌트: 기본 비밀번호는 동아리실 비밀번호 입니다
       </p>
     </div>
   );

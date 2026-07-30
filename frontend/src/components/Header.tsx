@@ -2,8 +2,8 @@ import React, {useState, useEffect } from 'react';
 import {Utensils, Settings, Home} from 'lucide-react';
 
 interface HeaderProps {
-    currentView: 'home'| 'order'|'admin';
-    setCurrentView: (view:'home' | 'order'|'admin') =>void;
+    currentView: 'home' | 'order' | 'payment' | 'admin' | 'admin-dashboard';
+    setCurrentView: (view: 'home' | 'order' | 'payment' | 'admin' | 'admin-dashboard') => void;
 
 }
 
@@ -46,7 +46,7 @@ export default function Header({currentView, setCurrentView}: HeaderProps) {
                         <Home size={16 }/> 처음으로
                     </button>
                 )}
-                <button className="flex items-center gap-1 hover:text-black font-medium cursor-pointer">
+                <button onClick={() => setCurrentView('admin')} className="flex items-center gap-1 hover:text-black font-medium cursor-pointer">
                     <Settings size={16}/> 관리자
                 </button>
                 <div className="flex items-center gap-1.5 bg-gray-100 px-3 py-1 rounded-full text-xs font-semibold">
