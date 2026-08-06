@@ -40,6 +40,23 @@ export default function TossPaymentPage({
       : `${orderItems[0].name} 외 ${orderItems.length - 1}건`
     : '주문 상품';
 
+  // 백엔드 DB 저장 전용 공통 함수
+  const saveOrderToBackend = async (orderId: string, methodText: string) => {
+    const response = await fetch(`${API_BASE}/api/order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_id: orderId,
+        amount: totalAmount,
+        orderName: orderTitle,
+        items: orderItems,
+        paymentMethod: methodText
+      })
+    });
+
+    return await response.json();
+  };
+
   const handlePayment = async () => {
     if (totalAmount <= 0) {
       alert('결제할 상품을 선택해주세요.');
@@ -49,32 +66,43 @@ export default function TossPaymentPage({
     setLoading(true);
 
     try {
-      const order_id = `order_${window.Date.now()}`;
-      const currentOrigin = window.location.origin;
+      const order_id = `ORDER_${window.Date.now()}`;
 
+      // 1. 현장/계좌이체 결제
       if (paymentMethod === 'bank') {
-        const response = await fetch(`${API_BASE}/api/order`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            order_id: order_id,
-            amount: totalAmount,
-            orderName: orderTitle,
-            items: orderItems,
-            paymentMethod: '계좌이체'
-          })
-        });
+        try {
+          const result = await saveOrderToBackend(order_id, '계좌이체');
 
-        const result = await response.json();
-        if (result.success) {
-          alert('주문이 완료되었습니다! 부스에서 현금 확인 후 전달해드립니다.');
-          onPaymentSuccess?.();
-        } else {
-          alert(`주문 실패: ${result.message}`);
+          if (result.success) {
+            alert('주문이 완료되었습니다! 부스에서 확인 후 안내해 드립니다.');
+            onPaymentSuccess?.();
+          } else {
+            alert(`주문 처리 실패: ${result.message || '서버 오류가 발생했습니다.'}`);
+          }
+        } catch (e) {
+          console.error('백엔드 서버 통신 에러:', e);
+          alert('서버와 통신할 수 없습니다. 백엔드 서버 상태를 확인해주세요.');
         }
         return;
       }
 
+      // 2. 토스 / 카카오페이 결제 처리
+      // DB에 먼저 주문 내역 저장 (또는 successUrl 페이지에서 최종 저장)
+      try {
+        const payMethodName = paymentMethod === 'kakao' ? '카카오페이' : '토스페이';
+        const saveResult = await saveOrderToBackend(order_id, payMethodName);
+
+        if (!saveResult.success) {
+          alert(`주문 생성 실패: ${saveResult.message}`);
+          return;
+        }
+      } catch (e) {
+        console.error('백엔드 DB 저장 실패:', e);
+        alert('주문 정보 저장 중 서버 통신 에러가 발생했습니다.');
+        return;
+      }
+
+      // DB 저장 성공 후 토스 결제창 호출
       const tossPayments = await loadTossPayments('test_ck_E92LAa5PVblK9NqzN9BB87YmpXyJ');
 
       sessionStorage.setItem('pendingOrderItems', JSON.stringify(orderItems));
@@ -86,9 +114,11 @@ export default function TossPaymentPage({
         customerName: '축제 방문객',
         flowMode: paymentMethod === 'kakao' ? 'DIRECT' : 'DEFAULT',
         easyPay: paymentMethod === 'kakao' ? 'KAKAOPAY' : undefined,
-        successUrl: `${currentOrigin}/payment/success`,
-        failUrl: `${currentOrigin}/payment/fail`,
+        successUrl: `${window.location.origin}?payment=success`,
+        failUrl: `${window.location.origin}?payment=fail`,
       });
+
+      onPaymentSuccess?.();
 
     } catch (error: unknown) {
       console.error('결제 에러:', error);
@@ -103,9 +133,10 @@ export default function TossPaymentPage({
     } finally {
       setLoading(false);
     }
-  };
+};
 
-  return (
+// ... (이하 JSX 렌더링 코드)
+return (
     // 전체 영역을 화면에 맞추고, 전체 스크롤(overflow-y-auto)이 가능하도록 변경
     <div className="w-full min-h-screen bg-[#f4f5f7] text-gray-900 font-sans p-4 md:p-8 flex flex-col justify-between overflow-y-auto">
       

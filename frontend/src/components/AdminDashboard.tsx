@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { API_BASE } from '../api';
 import { 
   Users, 
   ChefHat, 
@@ -37,40 +38,46 @@ interface AdminDashboardProps {
 }
 
 // 부모에게 전달받은 orders가 없을 경우를 대비한 Mock 데이터
-const defaultOrders: Order[] = [
-  {
-    id: 1,
-    orderNumber: 14,
-    status: '조리중',
-    items: [{ name: '닭갈비 볶음밥', count: 2, icon: '🍳' }],
-    totalPrice: 14000,
-    kakaoSent: true,
-    time: '14:32',
-    phone: '010-1234-****',
-  },
-  {
-    id: 2,
-    orderNumber: 15,
-    status: '대기중',
-    items: [
-      { name: '떡볶이', count: 1, icon: '🌶️' },
-      { name: '감자튀김', count: 1, icon: '🍟' },
-    ],
-    totalPrice: 7000,
-    time: '14:35',
-    phone: '010-5678-****',
-  },
-  {
-    id: 3,
-    orderNumber: 16,
-    status: '수령가능',
-    items: [{ name: '수제 핫도그', count: 3, icon: '🌭' }],
-    totalPrice: 10500,
-    kakaoSent: true,
-    time: '14:28',
-    phone: '010-9012-****',
-  },
-];
+
+interface DbOrderItem {
+  menu_id: number | null;
+  quantity: number;
+  name: string | null;
+  image_url: string | null;
+}
+
+interface DbOrderRow {
+  order_id: string;
+  phone_number: string;
+  total_amount: number;
+  order_status: string;
+  created_at: string;
+  payment_method: string;
+  items: DbOrderItem[];
+}
+
+// DB 응답 → Order 타입 매핑 함수
+function mapDbOrdersToOrderType(dbOrders: DbOrderRow[]): Order[] {
+  const statusMap: Record<string, Order['status']> = {
+    '결제가 완료 되었습니다': '대기중',
+  };
+
+  return dbOrders.map((row, index) => ({
+    id: index,
+    orderNumber: index + 1, // ⚠️ DB에 대기번호 컬럼이 없어 임시로 순번 사용
+    status: statusMap[row.order_status] || '대기중',
+    items: (row.items || [])
+      .filter((it) => it.menu_id !== null)
+      .map((it) => ({
+        name: it.name || `메뉴 #${it.menu_id}`,
+        count: it.quantity,
+        icon: '🍱',
+      })),
+    totalPrice: Number(row.total_amount),
+    time: new Date(row.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
+    phone: row.phone_number || '010-0000-0000',
+  }));
+}
 
 export default function AdminDashboard({
   orders: externalOrders,
@@ -80,9 +87,27 @@ export default function AdminDashboard({
   onBackToHome
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<'orders' | 'stats'>('orders');
-  
+
   // 외부에서 전달된 orders가 없으면 internalState를 기본값으로 사용
-  const [internalOrders, setInternalOrders] = useState<Order[]>(defaultOrders);
+  const [internalOrders, setInternalOrders] = useState<Order[]>([]);
+
+  // ✅ DB에서 실제 주문 목록 가져오기 (5초마다 폴링)
+  useEffect(() => {
+    const fetchOrders = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/orders`);
+        const data = await res.json();
+        if (data.success) {
+          setInternalOrders(mapDbOrdersToOrderType(data.orders));
+        }
+      } catch (e) {
+        console.error('주문 목록 조회 실패:', e);
+      }
+    };
+    fetchOrders();
+    const interval = setInterval(fetchOrders, 5000);
+    return () => clearInterval(interval);
+  }, []);
 
   // 현재 사용할 주문 데이터 (부모 전달값 우선)
   const currentOrders = externalOrders || internalOrders;
