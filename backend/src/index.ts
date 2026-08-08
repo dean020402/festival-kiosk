@@ -15,7 +15,12 @@ const PORT = process.env.PORT || 3000;
 
 // 프론트엔드 서버가 이 백엔드 API를 호출할 수 있도록 허용 (CORS 설정)
 app.use(cors({
-    origin:['http://localhost:5174', 'http://172.30.1.78:5174'], // 실제 서비스 시에는 프론트엔드의 특정 도메인 주소로 변경하는 것이 안전합니다.
+    origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        const isDev = /^http:\/\/(localhost|127\.0\.0\.1|172\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin);
+        if (isDev) return callback(null, true);
+        callback(new Error(`CORS 차단됨: ${origin}`));
+    },
     credentials: true
 }));
 
