@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { API_BASE } from '../api';
 import { 
   Users, 
   ChefHat, 
@@ -18,9 +19,10 @@ export interface OrderItem {
 
 // 주문 전체 타입
 export interface Order {
-  id: number;
+  id: number; // 화면 표시/정렬용 (DB 대기번호가 없어 임시로 순번 사용)
+  orderId: string; // DB의 실제 order_id (상태변경/취소 API 호출에 사용)
   orderNumber: number;
-  status: '대기중' | '조리중' | '수령가능' | '수령완료';
+  status: '대기중' | '조리중' | '수령가능' | '수령완료' | '취소됨';
   items: OrderItem[];
   totalPrice: number;
   kakaoSent?: boolean;
@@ -28,49 +30,64 @@ export interface Order {
   phone: string;
 }
 
+const VALID_ORDER_STATUSES: Order['status'][] = ['대기중', '조리중', '수령가능', '수령완료', '취소됨'];
+
 interface AdminDashboardProps {
   orders?: Order[]; // 상위(결제완료 후)에서 넘어오는 실시간 주문 데이터
-  onStatusChange?: (orderId: number, nextStatus: Order['status']) => void;
-  onCancelOrder?: (orderId: number) => void;
+  onStatusChange?: (orderId: string, nextStatus: Order['status']) => void;
+  onCancelOrder?: (orderId: string) => void;
   onLogout?: () => void;
   onBackToHome?: () => void;
 }
 
 // 부모에게 전달받은 orders가 없을 경우를 대비한 Mock 데이터
-const defaultOrders: Order[] = [
-  {
-    id: 1,
-    orderNumber: 14,
-    status: '조리중',
-    items: [{ name: '닭갈비 볶음밥', count: 2, icon: '🍳' }],
-    totalPrice: 14000,
-    kakaoSent: true,
-    time: '14:32',
-    phone: '010-1234-****',
-  },
-  {
-    id: 2,
-    orderNumber: 15,
-    status: '대기중',
-    items: [
-      { name: '떡볶이', count: 1, icon: '🌶️' },
-      { name: '감자튀김', count: 1, icon: '🍟' },
-    ],
-    totalPrice: 7000,
-    time: '14:35',
-    phone: '010-5678-****',
-  },
-  {
-    id: 3,
-    orderNumber: 16,
-    status: '수령가능',
-    items: [{ name: '수제 핫도그', count: 3, icon: '🌭' }],
-    totalPrice: 10500,
-    kakaoSent: true,
-    time: '14:28',
-    phone: '010-9012-****',
-  },
-];
+
+interface DbOrderItem {
+  menu_id: number | null;
+  quantity: number;
+  name: string | null;
+  image_url: string | null;
+}
+
+interface DbOrderRow {
+  order_id: string;
+  phone_number: string;
+  total_amount: number;
+  order_status: string;
+  created_at: string;
+  payment_method: string;
+  items: DbOrderItem[];
+}
+
+// DB 응답 → Order 타입 매핑 함수
+function mapOrderStatus(rawStatus: string): Order['status'] {
+  // 관리자 대시보드에서 상태를 변경하면 DB에는 '조리중' / '수령가능' 등 값 그대로 저장된다.
+  // 결제 최초 저장 시점에는 레거시 문구('결제가 완료 되었습니다')가 들어오므로 그 값만 '대기중'으로 매핑하고,
+  // 그 외에는 저장된 값을 그대로 신뢰해서 폴링해도 상태가 되돌아가지 않도록 한다.
+  if ((VALID_ORDER_STATUSES as string[]).includes(rawStatus)) {
+    return rawStatus as Order['status'];
+  }
+  return '대기중';
+}
+
+function mapDbOrdersToOrderType(dbOrders: DbOrderRow[]): Order[] {
+  return dbOrders.map((row, index) => ({
+    id: index,
+    orderId: row.order_id,
+    orderNumber: index + 1, // ⚠️ DB에 대기번호 컬럼이 없어 임시로 순번 사용
+    status: mapOrderStatus(row.order_status),
+    items: (row.items || [])
+      .filter((it) => it.menu_id !== null)
+      .map((it) => ({
+        name: it.name || `메뉴 #${it.menu_id}`,
+        count: it.quantity,
+        icon: '🍱',
+      })),
+    totalPrice: Number(row.total_amount),
+    time: new Date(row.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }),
+    phone: row.phone_number || '010-0000-0000',
+  }));
+}
 
 export default function AdminDashboard({
   orders: externalOrders,
@@ -80,40 +97,126 @@ export default function AdminDashboard({
   onBackToHome
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<'orders' | 'stats'>('orders');
-  
+
   // 외부에서 전달된 orders가 없으면 internalState를 기본값으로 사용
-  const [internalOrders, setInternalOrders] = useState<Order[]>(defaultOrders);
+  const [internalOrders, setInternalOrders] = useState<Order[]>([]);
+  // 서버에 상태변경/취소 요청을 보내는 동안 폴링 결과로 덮어써지지 않도록 보류 중인 orderId를 추적
+  const pendingUpdatesRef = useRef<Map<string, Order['status']>>(new Map());
+  const [cancelingOrderIds, setCancelingOrderIds] = useState<Set<string>>(new Set());
+
+  // ✅ DB에서 실제 주문 목록 가져오기 (5초마다 폴링)
+  useEffect(() => {
+    const fetchOrders = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/orders`);
+        const data = await res.json();
+        if (data.success) {
+          const fetched = mapDbOrdersToOrderType(data.orders);
+          // 아직 서버 반영 확인 전(요청 진행 중)인 주문은 폴링 결과로 되돌리지 않고
+          // 방금 클릭한 상태를 그대로 유지한다.
+          const merged = fetched.map((order) => {
+            const pendingStatus = pendingUpdatesRef.current.get(order.orderId);
+            if (pendingStatus && pendingStatus !== order.status) {
+              return { ...order, status: pendingStatus };
+            }
+            return order;
+          });
+          setInternalOrders(merged);
+        }
+      } catch (e) {
+        console.error('주문 목록 조회 실패:', e);
+      }
+    };
+    fetchOrders();
+    const interval = setInterval(fetchOrders, 5000);
+    return () => clearInterval(interval);
+  }, []);
 
   // 현재 사용할 주문 데이터 (부모 전달값 우선)
   const currentOrders = externalOrders || internalOrders;
 
-  // 상태 변경 핸들러
-  const handleStatusChange = (id: number, nextStatus: Order['status']) => {
+  // 상태 변경 핸들러: 클릭 즉시 화면을 바꾸고(낙관적 업데이트), 백엔드에 반영해서
+  // 5초 폴링이 다시 돌아도 방금 바꾼 상태가 유지되도록 한다.
+  const handleStatusChange = async (order: Order, nextStatus: Order['status']) => {
     if (onStatusChange) {
-      onStatusChange(id, nextStatus);
-    } else {
-      setInternalOrders((prev) =>
-        prev.map((order) => (order.id === id ? { ...order, status: nextStatus } : order))
-      );
+      onStatusChange(order.orderId, nextStatus);
+      return;
+    }
+
+    pendingUpdatesRef.current.set(order.orderId, nextStatus);
+    setInternalOrders((prev) =>
+      prev.map((o) => (o.orderId === order.orderId ? { ...o, status: nextStatus } : o))
+    );
+
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/orders/${order.orderId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json();
+      if (!data.success) {
+        alert(`상태 변경에 실패했습니다: ${data.message || '알 수 없는 오류'}`);
+        pendingUpdatesRef.current.delete(order.orderId);
+      }
+    } catch (e) {
+      console.error('주문 상태 변경 실패:', e);
+      alert('서버와 통신할 수 없어 상태를 변경하지 못했습니다.');
+      pendingUpdatesRef.current.delete(order.orderId);
     }
   };
 
-  // 주문 취소 핸들러
-  const handleCancel = (id: number) => {
+  // 주문 취소 핸들러: 결제수단이 온라인 결제(토스페이/카카오페이/카드)면 백엔드에서
+  // 토스페이먼츠 결제취소 API까지 호출한 뒤 성공해야 주문이 '취소됨'으로 바뀐다.
+  const handleCancel = async (order: Order) => {
+    if (order.status === '취소됨' || cancelingOrderIds.has(order.orderId)) return;
+
+    if (!window.confirm(`${order.orderNumber}번 주문을 취소하시겠습니까?\n결제가 진행된 주문은 결제도 함께 취소됩니다.`)) {
+      return;
+    }
+
     if (onCancelOrder) {
-      onCancelOrder(id);
-    } else {
-      setInternalOrders((prev) => prev.filter((order) => order.id !== id));
+      onCancelOrder(order.orderId);
+      return;
+    }
+
+    setCancelingOrderIds((prev) => new Set(prev).add(order.orderId));
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/orders/${order.orderId}/cancel`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cancelReason: '관리자에 의한 주문 취소' }),
+      });
+      const data = await res.json().catch(()=>null);
+      if (res.ok && data?.success) {
+        pendingUpdatesRef.current.set(order.orderId, '취소됨');
+        setInternalOrders((prev) =>
+          prev.map((o) => (o.orderId === order.orderId ? { ...o, status: '취소됨' } : o))
+        );
+      } else {
+        const errorMsg = data?.message || `서버 오류가 발생했습니다. (상태 코드: ${res.status})`;
+        alert(`결제 취소에 실패했습니다: ${errorMsg}`);
+      }
+    } catch (e) {
+      console.error('주문 취소 실패:', e);
+      alert('서버와 통신할 수 없어 주문을 취소하지 못했습니다.');
+    } finally {
+      setCancelingOrderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(order.orderId);
+        return next;
+      });
     }
   };
 
   // -------------------------------------------------------------
   // 동적 통계 데이터 즉시 계산 (currentOrders 변경 시 자동 갱신)
   // -------------------------------------------------------------
-  const waitingCount = currentOrders.filter((o) => o.status === '대기중').length;
-  const cookingCount = currentOrders.filter((o) => o.status === '조리중').length;
+  const activeOrders = currentOrders.filter((o) => o.status !== '취소됨');
+  const waitingCount = activeOrders.filter((o) => o.status === '대기중').length;
+  const cookingCount = activeOrders.filter((o) => o.status === '조리중').length;
   const totalOrderCount = currentOrders.length;
-  const totalRevenue = currentOrders.reduce((sum, o) => sum + o.totalPrice, 0);
+  const totalRevenue = activeOrders.reduce((sum, o) => sum + o.totalPrice, 0);
 
   return (
     <div className="min-h-screen bg-[#121316] text-white font-sans p-4 md:p-6 max-w-7xl mx-auto rounded-3xl my-4">
@@ -239,6 +342,8 @@ export default function AdminDashboard({
                               ? 'bg-blue-600/30 text-blue-400 border border-blue-500/30'
                               : order.status === '대기중'
                               ? 'bg-purple-600/30 text-purple-400 border border-purple-500/30'
+                              : order.status === '취소됨'
+                              ? 'bg-red-600/30 text-red-400 border border-red-500/30'
                               : 'bg-emerald-600/30 text-emerald-400 border border-emerald-500/30'
                           }`}
                         >
@@ -273,39 +378,42 @@ export default function AdminDashboard({
                 </div>
 
                 {/* 카드 하단 액션 버튼 */}
-                <div className="flex gap-2 pt-3 border-t border-gray-800/60">
-                  {order.status === '대기중' && (
+                {order.status !== '취소됨' && (
+                  <div className="flex gap-2 pt-3 border-t border-gray-800/60">
+                    {order.status === '대기중' && (
+                      <button
+                        onClick={() => handleStatusChange(order, '조리중')}
+                        className="flex-1 py-3 bg-[#242731] hover:bg-[#2e323f] text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                      >
+                        조리 시작
+                      </button>
+                    )}
+                    {order.status === '조리중' && (
+                      <button
+                        onClick={() => handleStatusChange(order, '수령가능')}
+                        className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 text-sm font-semibold rounded-xl transition-colors cursor-pointer text-white"
+                      >
+                        완성 처리 (알림톡 발송)
+                      </button>
+                    )}
+                    {order.status === '수령가능' && (
+                      <button 
+                        onClick={() => handleStatusChange(order, '수령완료')}
+                        className="flex-1 py-3 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-400 text-sm font-semibold rounded-xl border border-emerald-800/60 transition-colors cursor-pointer"
+                      >
+                        수령 완료 처리
+                      </button>
+                    )}
+
                     <button
-                      onClick={() => handleStatusChange(order.id, '조리중')}
-                      className="flex-1 py-3 bg-[#242731] hover:bg-[#2e323f] text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                      onClick={() => handleCancel(order)}
+                      disabled={cancelingOrderIds.has(order.orderId)}
+                      className="px-5 py-3 bg-[#242731] hover:bg-red-950/40 hover:text-red-400 text-xs text-gray-400 font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      조리 시작
+                      {cancelingOrderIds.has(order.orderId) ? '취소 중...' : '취소'}
                     </button>
-                  )}
-                  {order.status === '조리중' && (
-                    <button
-                      onClick={() => handleStatusChange(order.id, '수령가능')}
-                      className="flex-1 py-3 bg-blue-600 hover:bg-blue-500 text-sm font-semibold rounded-xl transition-colors cursor-pointer text-white"
-                    >
-                      완성 처리 (알림톡 발송)
-                    </button>
-                  )}
-                  {order.status === '수령가능' && (
-                    <button 
-                      onClick={() => handleStatusChange(order.id, '수령완료')}
-                      className="flex-1 py-3 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-400 text-sm font-semibold rounded-xl border border-emerald-800/60 transition-colors cursor-pointer"
-                    >
-                      수령 완료 처리
-                    </button>
-                  )}
-                  
-                  <button 
-                    onClick={() => handleCancel(order.id)}
-                    className="px-5 py-3 bg-[#242731] hover:bg-red-950/40 hover:text-red-400 text-xs text-gray-400 font-semibold rounded-xl transition-colors cursor-pointer"
-                  >
-                    취소
-                  </button>
-                </div>
+                  </div>
+                )}
               </div>
             ))
           )}

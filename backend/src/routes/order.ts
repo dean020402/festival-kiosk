@@ -29,6 +29,19 @@ router.post("/",async(req,res)=>{ // /confirm 을 통해 들어오는 post 요�
         await client.query("BEGIN");
         transactionStart = true;
 
+          const paymentSql = `
+            INSERT INTO payment (payment_key, order_id, method, amount, approved_at)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (payment_key) DO NOTHING;
+         `;
+         await client.query(paymentSql, [
+            order_id,
+            order_id,
+            paymentMethod || '토스페이',
+            amount,
+            new Date().toISOString()
+         ]);
+
         const orderSql = `
             INSERT INTO orders (order_id, phone_number, total_amount, order_type, order_status, payment_key)
             VALUES ($1, $2, $3, $4, $5, $6)
@@ -46,33 +59,8 @@ router.post("/",async(req,res)=>{ // /confirm 을 통해 들어오는 post 요�
                 await client.query(detailSql, [order_id, item.id || 0, item.quantity || 1]);
             }
         }
-
-        // 3. 결제 정보 저장
-        const paymentSql = `
-            INSERT INTO payment (payment_key, order_id, method, amount, approved_at)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (payment_key) DO NOTHING;
-        `;
-        await client.query(paymentSql, [
-            order_id, 
-            order_id, 
-            paymentMethod || '토스페이', 
-            amount, 
-            new Date().toISOString()
-        ]);
-
         await client.query("COMMIT");
-
-        return res.json({
-            success: true,
-            message: "결제가 완료 되었습니다",
-            data: {
-                orderId: order_id,
-                amount: amount,
-                status: "completed"
-            }
-        });
-
+        return res.json({ success: true, message: "결제가 완료 되었습니다", data: { orderId: order_id, amount, status: "completed" } });
     } catch(error: any) {
         if (transactionStart){
             await client.query("ROLLBACK");
