@@ -3,10 +3,11 @@ import Header from './components/Header';
 import HomeView from './components/HomeView';
 import OrderView from './components/OrderView';
 import TossPaymentPage from './components/TossPaymentPage';
+import PaymentResult from './components/PaymentResult';
 import AdminAuth from './components/adminpassward';
 import AdminDashboard from './components/AdminDashboard';
 
-type ViewType = 'home' | 'order' | 'payment' | 'admin' | 'admin-dashboard';
+type ViewType = 'home' | 'order' | 'payment' |'payment-result'| 'admin' | 'admin-dashboard';
 
 interface CartItem {
   id: number;
@@ -17,7 +18,13 @@ interface CartItem {
 }
 
 export default function App() {
-  const [currentView, setCurrentView] = useState<ViewType>('home');
+  const [currentView, setCurrentView] = useState<ViewType>(()=>{
+    const path = window.location.pathname;
+    if (path.startsWith('/payment/success') || path.startsWith('/payment/fail')){
+      return 'payment-result';
+    }
+    return 'home';
+  });
 
   const handleAdminAccess = () => {
     const token = localStorage.getItem('adminToken');
@@ -70,6 +77,16 @@ export default function App() {
           />
         );
       })()}
+      {currentView === 'payment-result'&&(
+                <PaymentResult
+          onDone={() => {
+            // 주소를 /로 되돌려서 새로고침해도 결제 승인 요청이 중복 호출되지 않게 함
+            window.history.replaceState({}, '', '/');
+            setCurrentView('home');
+          }}
+        />
+
+      )}
 
       {currentView === 'admin' && (
         <AdminAuth

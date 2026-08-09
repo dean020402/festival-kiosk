@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { ChefHat, CreditCard, Utensils, Calendar } from 'lucide-react';
 import { loadTossPayments } from '@tosspayments/payment-sdk';
-
-const API_BASE = 'http://localhost:5000';
+import {API_BASE} from '../api';
 
 export interface OrderItem {
   id: string | number;

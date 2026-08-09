@@ -2,8 +2,8 @@ import React, {useState, useEffect } from 'react';
 import {Utensils, Settings, Home} from 'lucide-react';
 
 interface HeaderProps {
-    currentView: 'home' | 'order' | 'payment' | 'admin' | 'admin-dashboard';
-    setCurrentView: (view: 'home' | 'order' | 'payment' | 'admin' | 'admin-dashboard') => void;
+    currentView: 'home' | 'order' | 'payment' |'payment-result'| 'admin' | 'admin-dashboard';
+    setCurrentView: (view: 'home' | 'order' | 'payment' |'payment-result'| 'admin' | 'admin-dashboard') => void;
 
 }
 
