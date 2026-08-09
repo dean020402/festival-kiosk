@@ -17,7 +17,7 @@ const PORT = process.env.PORT || 3000;
 app.use(cors({
     origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        const isDev = /^http:\/\/(localhost|127\.0\.0\.1|172\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin);
+        const isDev = /^http:\/\/(172.30.1.44|127\.0\.0\.1|172\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin);
         if (isDev) return callback(null, true);
         callback(new Error(`CORS 차단됨: ${origin}`));
     },
@@ -54,7 +54,7 @@ app.get("/", (req, res) => {
 app.listen(PORT, () => {
     console.log(`==================================================`);
     console.log(`  🚀 서버가 성공적으로 시작되었습니다!`);
-    console.log(`  📡 주소: http://localhost:${PORT}`);
-    console.log(`  테스트 엔드포인트: http://localhost:${PORT}/confirm`);
+    console.log(`  📡 주소: http://172.30.1.44:${PORT}`);
+    console.log(`  테스트 엔드포인트: http://172.30.1.44:${PORT}/confirm`);
     console.log(`==================================================`);
 });
